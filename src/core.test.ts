@@ -18,6 +18,7 @@ import { MonitoringCaptureInputSchema } from "./schemas/tools.js";
 import { evaluateThreshold } from "./thresholds/evaluate.js";
 import { generatePipeline } from "./pipelines/generator.js";
 import { buildPdfReport } from "./reporting/pdf.js";
+import { newDocument, throughputChart, responseTimeChart } from "./reporting/pdf-kit.js";
 import { buildTokenReportPdf } from "./reporting/tokens-pdf.js";
 import { estimateTokens, recordToolUsage, resetTokenLedger, getTokenLedger } from "./telemetry/tokens.js";
 
@@ -171,6 +172,61 @@ describe("PDF reporting", () => {
     });
     expect(pdf.subarray(0, 4).toString("latin1")).toBe("%PDF");
     expect(pdf.length).toBeGreaterThan(1000);
+  });
+  it("renders a report from slow synthetic JTL samples", async () => {
+    const content =
+      "timeStamp,elapsed,label,responseCode,responseMessage,success,bytes\n" +
+      [100, 200, 300, 400]
+        .map((elapsed, i) => `${1700000000000 + i * 30000},${elapsed},Synthetic,200,OK,true,100`)
+        .join("\n");
+    const thresholds = [{ scope: "global" as const, p95Ms: 500 }];
+    const timeline = buildTimeline(content);
+    expect(timeline.some((point) => point.count > 0)).toBe(true);
+    expect(Math.max(...timeline.map((point) => point.count / point.bucketSeconds))).toBeLessThan(
+      0.5,
+    );
+    const pdf = await buildPdfReport({
+      summary: analyzeJtl(content, thresholds),
+      thresholds,
+      timeline,
+      apiName: "Synthetic",
+    });
+    expect(pdf.subarray(0, 4).toString("latin1")).toBe("%PDF");
+  });
+  it("draws distinct fractional ticks for sub-unit throughput and response times", async () => {
+    const { doc, done } = newDocument();
+    const text = vi.spyOn(doc, "text");
+    throughputChart(doc, 40, 40, 510, 160, [
+      { tSeconds: 0, count: 2, errorCount: 1, avgMs: 0.2, bucketSeconds: 10 },
+      { tSeconds: 10, count: 3, avgMs: 0.3, bucketSeconds: 10 },
+    ]);
+    // The 0.3 req/s peak requires decimal ticks, not a row of zeros.
+    expect(text.mock.calls.some(([label]) => label === "0,1")).toBe(true);
+    expect(text.mock.calls.some(([label]) => label === "0,3")).toBe(true);
+    text.mockClear();
+    responseTimeChart(doc, 40, 240, 510, 160, [
+      { tSeconds: 0, count: 1, avgMs: 0.2 },
+      { tSeconds: 1, count: 1, avgMs: 0.3 },
+    ]);
+    expect(text.mock.calls.some(([label]) => label === "0,1")).toBe(true);
+    expect(text.mock.calls.filter(([label]) => label === "0")).toHaveLength(1);
+    doc.end();
+    expect((await done).subarray(0, 4).toString("latin1")).toBe("%PDF");
+  });
+  it("retains very small positive tick labels and handles zero-throughput buckets", async () => {
+    const { doc, done } = newDocument();
+    const text = vi.spyOn(doc, "text");
+    throughputChart(doc, 40, 40, 510, 160, [
+      { tSeconds: 0, count: 1, avgMs: 1, bucketSeconds: 100000 },
+    ]);
+    expect(text.mock.calls.some(([label]) => label === "0,00001")).toBe(true);
+    text.mockClear();
+    throughputChart(doc, 40, 240, 510, 160, [
+      { tSeconds: 0, count: 0, avgMs: 0, bucketSeconds: 10 },
+    ]);
+    expect(text.mock.calls.filter(([label]) => label === "0")).toHaveLength(1);
+    doc.end();
+    expect((await done).subarray(0, 4).toString("latin1")).toBe("%PDF");
   });
   it("renders a baseline comparison table when provided", async () => {
     const candidateJtl = jtl([200, 200, 200, 200]);
