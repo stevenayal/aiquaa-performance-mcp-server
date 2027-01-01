@@ -301,10 +301,9 @@ function niceTicks(max: number, targetCount = 4): number[] {
   const residual = rawStep / magnitude;
   const niceResidual = residual >= 5 ? 10 : residual >= 2 ? 5 : residual >= 1 ? 2 : 1;
   const step = niceResidual * magnitude;
-  const niceMax = Math.ceil(max / step) * step;
-  const ticks: number[] = [];
-  for (let v = 0; v <= niceMax + step / 2; v += step) ticks.push(Math.round(v));
-  return ticks;
+  // Preserve fractional ticks: rounding to integers collapses sub-unit scales to zero.
+  const count = Math.ceil(max / step);
+  return Array.from({ length: count + 1 }, (_, i) => Number((i * step).toPrecision(12)));
 }
 
 const fmtNum = (value: number): string => value.toLocaleString("es-AR");
@@ -393,7 +392,12 @@ function panelFrame(
       .font("Helvetica")
       .fontSize(7)
       .fillColor(COLORS.panelText)
-      .text(`${fmtNum(value)}${unitSuffix}`, x, yy - 3, { width: axisLeft - x - 5, align: "right" });
+      .text(
+        `${value.toLocaleString("es-AR", { maximumSignificantDigits: 12 })}${unitSuffix}`,
+        x,
+        yy - 3,
+        { width: axisLeft - x - 5, align: "right" },
+      );
   });
 
   const labelIndexes = new Set([0, Math.floor((points.length - 1) / 2), points.length - 1]);
@@ -474,7 +478,7 @@ export function responseTimeChart(
     "",
   );
   if (!plot) return startY + h;
-  const maxY = yTicks.at(-1) ?? 1;
+  const maxY = yTicks.at(-1) || 1;
   const atY = (value: number): number => plot.axisBottom - (value / maxY) * plot.plotH;
 
   const series = points.map((p, i) => ({ x: plot.atX(i), y: atY(p.avgMs) }));
@@ -562,7 +566,7 @@ export function throughputChart(
     "",
   );
   if (!plot) return startY + h;
-  const maxY = yTicks.at(-1) ?? 1;
+  const maxY = yTicks.at(-1) || 1;
   const scale = (value: number): number => (value / maxY) * plot.plotH;
 
   const slot = plot.plotW / Math.max(1, points.length);
